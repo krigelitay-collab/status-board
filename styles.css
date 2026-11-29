@@ -214,3 +214,31 @@ body.tv { overflow: hidden; }
 .mp .metric-t { margin-inline-start: auto; align-self: center; }
 
 [hidden] { display: none !important; }
+
+/* ---------- גרסה 3: סיכום לפי יחידה ---------- */
+.tvu-rows { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-evenly; gap: calc(var(--u) * .8); margin-block-start: calc(var(--u) * .8); }
+.tvu-row { display: grid; grid-template-columns: 1fr auto; align-items: baseline; row-gap: calc(var(--u) * .35); }
+.tvu-label { font-size: calc(var(--u) * 1.2); font-weight: 700; }
+.tvu-num { font-size: calc(var(--u) * 2.6); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.tvu-num small { font-size: .5em; font-weight: 700; color: var(--muted); }
+.tvu-row .bar { grid-column: 1 / -1; block-size: calc(var(--u) * .6); }
+.tvu-row .bar-done { background: var(--done); }
+.tv-unit .tvu-mp { padding-block-end: calc(var(--u) * .6); border-block-end: 1px solid var(--line); }
+.tv-kpi .kpi-num { font-size: calc(var(--u) * 2.6); }
+
+.tile-unit { gap: 4px; }
+.tile-unit .tile-sub { font-size: 14px; font-weight: 500; }
+.hq-row { margin-block-start: 10px; }
+.hq-row .tile { min-height: 96px; }
+
+.cert-list { display: grid; gap: 14px; }
+.cert { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.cert-name { display: flex; flex-direction: column; }
+.cert-ctl { display: flex; align-items: center; gap: 6px; }
+.cert-ctl select { inline-size: 70px; text-align: center; font-weight: 800; font-size: 18px; padding: 8px; }
+.step { font: inherit; font-size: 22px; font-weight: 800; inline-size: 44px; block-size: 44px; border-radius: 8px; border: 1px solid #3a453c; background: var(--surface-2); color: var(--text); cursor: pointer; }
+.step:hover { background: #28302a; }
+.card .mp { margin-block-end: 0; }
+.tv-kpi { grid-template-columns: auto 1fr; grid-template-areas: "label label" "num sub" "bar bar"; align-items: baseline; }
+.tv-kpi .kpi-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-kpi .kpi-sub { text-align: end; }

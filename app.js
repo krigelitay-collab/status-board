@@ -24,10 +24,12 @@
     org: "",
     unitLabel: "יחידה",
     teamLabel: "קבוצה",
+    hqLabel: "מרכזית",
     metrics: [
       { id: "m1", name: "משימה א׳", short: "משימה א׳" },
       { id: "m2", name: "משימה ב׳", short: "משימה ב׳" },
-      { id: "m3", name: "משימה ג׳", short: "משימה ג׳" }
+      { id: "m3", name: "משימה ג׳", short: "משימה ג׳" },
+      { id: "m4", name: "משימה ד׳", short: "משימה ד׳" }
     ],
     categories: ["חום והתייבשות", "פציעה", "רכב", "אש", "ציוד", "אחר"],
     units: ["a", "b", "c", "d", "e"].map((id, i) => ({
@@ -153,37 +155,26 @@
     toastTimer = setTimeout(() => { el.className = ""; }, 2600);
   }
 
+  // כמה אנשים הוסמכו בקבוצה בנושא מסוים
+  const certOf = (u, t, m) => { const v = STATE.statuses[key(u, t, m)]; return v ? (parseInt(v.s, 10) || 0) : 0; };
+
   function unitStats(p) {
-    const st = STATE.statuses;
     const per = {};
     let last = null;
+    const touch = v => { if (v && v.t && (!last || v.t > last)) last = v.t; };
     M().forEach(m => {
-      let done = 0, doing = 0, total = 0;
-      p.teams.forEach(t => {
-        const v = st[key(p.id, t, m.id)];
-        const s = v ? v.s : "todo";
-        if (v && (!last || v.t > last)) last = v.t;
-        if (s === "skip") return;
-        total++;
-        if (s === "done") done++;
-        if (s === "doing") doing++;
-      });
-      per[m.id] = { done, doing, total };
+      let n = 0;
+      p.teams.forEach(t => { const v = STATE.statuses[key(p.id, t, m.id)]; if (v) { n += parseInt(v.s, 10) || 0; touch(v); } });
+      per[m.id] = n;
     });
-    return { per, last };
+    p.teams.forEach(t => touch(mpOf(p.id, t)));
+    return { per, last, mp: unitMp(p) };
   }
 
   function totalStats() {
     const per = {};
-    M().forEach(m => { per[m.id] = { done: 0, doing: 0, total: 0 }; });
-    STATE.config.units.forEach(p => {
-      const s = unitStats(p).per;
-      M().forEach(m => {
-        per[m.id].done += s[m.id].done;
-        per[m.id].doing += s[m.id].doing;
-        per[m.id].total += s[m.id].total;
-      });
-    });
+    M().forEach(m => { per[m.id] = 0; });
+    STATE.config.units.forEach(p => { const s = unitStats(p).per; M().forEach(m => { per[m.id] += s[m.id]; }); });
     return per;
   }
 
@@ -209,7 +200,7 @@
     clearTimers();
     document.body.className = "";
     const h = location.hash.replace(/^#\/?/, "");
-    const [page, arg] = h.split("/");
+    const [page, arg, arg2] = h.split("/");
     try {
       await refresh();
     } catch (e) {
@@ -219,6 +210,8 @@
     }
     if (page === "tv") return renderTV();
     if (page === "unit" && arg) return renderUnit(decodeURIComponent(arg));
+    if (page === "team" && arg && arg2 != null) return renderTeam(decodeURIComponent(arg), +arg2);
+    if (page === "hq") return renderHQ();
     if (page === "incidents") return renderIncidents();
     if (page === "settings") return renderSettings();
     renderHome();
@@ -252,19 +245,33 @@
           ${c.org ? `<p class="eyebrow">${esc(c.org)}</p>` : ""}
           <h1>${esc(lbl("title"))}</h1>
         </header>
-        <a class="tile tile-tv" href="#/tv">
-          <span class="tile-title">מסך מרכזי</span>
-          <span class="tile-sub">לטלוויזיה. מתרענן לבד כל ${CFG.REFRESH_SECONDS || 20} שניות</span>
+        <a class="tile tile-tv" href="#/hq">
+          <span class="tile-title">כניסה ${esc(lbl("hqLabel"))}</span>
+          <span class="tile-sub">מסך לטלוויזיה, יומן תקריות והגדרות</span>
         </a>
-        <h2 class="section-h">עדכון מהשטח</h2>
+        <h2 class="section-h">כניסה ל${esc(lbl("teamLabel"))}: לבחור ${esc(lbl("unitLabel"))}</h2>
         <div class="tile-row">
           ${c.units.map(p => `<a class="tile tile-unit" href="#/unit/${encodeURIComponent(p.id)}">${esc(p.name)}</a>`).join("")}
         </div>
-        <nav class="home-links">
-          <a href="#/incidents">יומן תקריות בטיחות</a>
-          <a href="#/settings">הגדרות</a>
-        </nav>
         ${DEMO ? `<p class="demo-note">מצב הדגמה: הנתונים נשמרים רק בדפדפן הזה. לחיבור כל המכשירים צריך לפרוס את השרת (הוראות ב-README).</p>` : ""}
+      </main>`;
+  }
+
+  function renderHQ() {
+    $("#app").innerHTML = `
+      <main class="wrap home">
+        <header class="page-head">
+          <a class="back" href="#/">חזרה</a>
+          <h1>כניסה ${esc(lbl("hqLabel"))}</h1>
+        </header>
+        <a class="tile tile-tv" href="#/tv">
+          <span class="tile-title">מסך לטלוויזיה</span>
+          <span class="tile-sub">סיכום לפי ${esc(lbl("unitLabel"))}. מתרענן לבד כל ${CFG.REFRESH_SECONDS || 20} שניות</span>
+        </a>
+        <div class="tile-row hq-row">
+          <a class="tile" href="#/incidents"><span class="tile-title">יומן תקריות</span><span class="tile-sub">סיכום, סינון וייצוא</span></a>
+          <a class="tile" href="#/settings"><span class="tile-title">הגדרות</span><span class="tile-sub">שמות, נושאים וסוגי תקריות</span></a>
+        </div>
       </main>`;
   }
 
@@ -279,11 +286,6 @@
     }, (CFG.REFRESH_SECONDS || 20) * 1000));
   }
 
-  function shortTeam(t) {
-    const p = lbl("teamLabel");
-    return t.indexOf(p) === 0 ? t.slice(p.length).trim() || t : t;
-  }
-
   function bar(done, doing, total) {
     const pd = total ? (done / total) * 100 : 0;
     const pg = total ? (doing / total) * 100 : 0;
@@ -296,15 +298,16 @@
     const c = STATE.config;
     const now = new Date();
     const tot = totalStats();
+    const mpAll = totalMp();
     const inc = STATE.incidents.slice().sort((a, b) => (b.t || "").localeCompare(a.t || ""));
     const open = inc.filter(i => i.status !== "closed");
     const today = inc.filter(i => isToday(i.t));
     const severeOpen = open.filter(i => i.severity === "severe");
     const stale = CFG.STALE_MINUTES || 90;
     const dayName = now.toLocaleDateString("he-IL", { weekday: "long" });
-
     const sevCounts = SEVERITIES.map(s => ({ s, n: today.filter(i => i.severity === s.id).length }));
     const maxSev = Math.max(1, ...sevCounts.map(x => x.n));
+    const pct = (n, d) => d ? Math.round((n / d) * 100) : 0;
 
     root.innerHTML = `
       ${severeOpen.length ? `<div class="tv-alert">אירוע בטיחות חמור פתוח: ${severeOpen.map(i => esc(unitName(i.unitId)) + (i.team ? " · " + esc(i.team) : "") + " · " + esc(i.category)).join(" | ")}</div>` : ""}
@@ -314,12 +317,8 @@
           <span class="tv-name">${esc(lbl("title"))}</span>
         </div>
         <div class="tv-metrics" style="--n:${M().length + 1}">
-          ${M().map(m => {
-            const b = tot[m.id];
-            const pct = b.total ? Math.round((b.done / b.total) * 100) : 0;
-            return `<div class="tv-kpi"><span class="kpi-label">${esc(m.name)}</span><span class="kpi-num"><bdi>${pct}%</bdi></span><span class="kpi-sub"><bdi>${b.done}/${b.total}</bdi></span>${bar(b.done, b.doing, b.total)}</div>`;
-          }).join("")}
-          ${(() => { const mp = totalMp(); return `<div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num"><bdi>${mp.any ? mp.present : "–"}</bdi></span><span class="kpi-sub">${mp.any ? `מתוך <bdi>${mp.size}</bdi>` : "לא עודכן"}</span>${bar(mp.present, 0, mp.size)}</div>`; })()}
+          <div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num"><bdi>${mpAll.any ? mpAll.present : "–"}</bdi></span><span class="kpi-sub">${mpAll.any ? `מתוך <bdi>${mpAll.size}</bdi>` : "לא עודכן"}</span>${bar(mpAll.present, 0, mpAll.size)}</div>
+          ${M().map(m => `<div class="tv-kpi"><span class="kpi-label" title="${esc(m.name)}">${esc(m.short || m.name)}</span><span class="kpi-num"><bdi>${mpAll.size ? pct(tot[m.id], mpAll.size) + "%" : tot[m.id]}</bdi></span><span class="kpi-sub">הוסמכו <bdi>${tot[m.id]}${mpAll.size ? "/" + mpAll.size : ""}</bdi></span>${bar(tot[m.id], 0, mpAll.size)}</div>`).join("")}
         </div>
         <div class="tv-time">
           <span id="tv-clock" class="tv-clock">${hhmm(now)}</span>
@@ -333,26 +332,22 @@
           const ps = unitStats(p);
           const isStale = minsAgo(ps.last) > stale;
           const pOpen = open.filter(i => i.unitId === p.id).length;
+          const size = ps.mp.size;
           return `
           <article class="tv-unit">
             <header class="tvu-head">
               <h2>${esc(p.name)}</h2>
               <span class="tvu-upd ${isStale ? "stale" : ""}">${ago(ps.last)}</span>
             </header>
-            ${(() => { const mp = unitMp(p); return `<div class="tvu-mp">נוכחים <b><bdi>${mp.any ? mp.present + "/" + mp.size : "–"}</bdi></b></div>`; })()}
-            <div class="tvu-sum" style="--n:${M().length}">
-              ${M().map(m => { const s = ps.per[m.id]; return `<div class="tvu-sum-cell"><span>${esc(m.short)}</span><b><bdi>${s.done}/${s.total}</bdi></b>${bar(s.done, s.doing, s.total)}</div>`; }).join("")}
+            <div class="tvu-mp">נוכחים <b><bdi>${ps.mp.any ? ps.mp.present + "/" + size : "–"}</bdi></b></div>
+            <div class="tvu-rows">
+              ${M().map(m => `
+                <div class="tvu-row">
+                  <span class="tvu-label">${esc(m.name)}</span>
+                  <span class="tvu-num"><bdi>${ps.per[m.id]}${size ? `<small>/${size}</small>` : ""}</bdi></span>
+                  ${bar(ps.per[m.id], 0, size)}
+                </div>`).join("")}
             </div>
-            <table class="tvu-grid">
-              <thead><tr><th>${esc(lbl("teamLabel"))}</th>${M().map(m => `<th>${esc(m.short)}</th>`).join("")}</tr></thead>
-              <tbody>
-                ${p.teams.map(t => `<tr><th>${esc(shortTeam(t))}${(() => { const v = mpOf(p.id, t); return v ? `<small><bdi>${v.present}/${v.size}</bdi></small>` : ""; })()}</th>${M().map(m => {
-                  const v = STATE.statuses[key(p.id, t, m.id)];
-                  const s = stateOf(v ? v.s : "todo");
-                  return `<td><span class="pill ${s.cls}">${s.name}</span></td>`;
-                }).join("")}</tr>`).join("")}
-              </tbody>
-            </table>
             ${pOpen ? `<footer class="tvu-inc">${pOpen} תקריות פתוחות</footer>` : ""}
           </article>`;
         }).join("")}
@@ -364,7 +359,7 @@
           <div class="saf-kpis">
             <div><b>${today.length}</b><span>היום</span></div>
             <div><b class="${open.length ? "warn" : ""}">${open.length}</b><span>פתוחות</span></div>
-            <div><b>${inc.length}</b><span>מתחילת המחזור</span></div>
+            <div><b>${inc.length}</b><span>סה״כ</span></div>
           </div>
         </div>
         <div class="saf-sev">
@@ -382,19 +377,41 @@
       </aside>`;
   }
 
-  /* ---------- עדכון מהשטח ---------- */
+  /* ---------- בחירת קבוצה ---------- */
   function renderUnit(id) {
     const p = STATE.config.units.find(x => x.id === id);
     if (!p) { location.hash = ""; return; }
+    $("#app").innerHTML = `
+      <main class="wrap home">
+        <header class="page-head">
+          <a class="back" href="#/">חזרה</a>
+          <h1>${esc(p.name)}</h1>
+          <p class="muted">לבחור ${esc(lbl("teamLabel"))}</p>
+        </header>
+        <div class="tile-row">
+          ${p.teams.map((t, idx) => { const v = mpOf(p.id, t); return `<a class="tile tile-unit" href="#/team/${encodeURIComponent(p.id)}/${idx}">${esc(t)}${v ? `<span class="tile-sub">נוכחים <bdi>${v.present}/${v.size}</bdi></span>` : ""}</a>`; }).join("")}
+        </div>
+      </main>`;
+  }
+
+  /* ---------- מסך קבוצה ---------- */
+  function renderTeam(uid, idx) {
+    const p = STATE.config.units.find(x => x.id === uid);
+    const t = p && p.teams[idx];
+    if (!t) { location.hash = ""; return; }
+    const opts = (from, to, cur) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("");
+    const meta = v => v ? `<span class="metric-t">${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}</span>` : "";
     const draw = () => {
-      const ps = unitStats(p);
-      const myInc = STATE.incidents.filter(i => i.unitId === p.id).sort((a, b) => (b.t || "").localeCompare(a.t || ""));
+      const mp = mpOf(p.id, t);
+      const size = mp ? +mp.size : 0;
+      const present = mp ? Math.min(+mp.present, size) : 0;
+      const myInc = STATE.incidents.filter(i => i.unitId === p.id && i.team === t).sort((a, b) => (b.t || "").localeCompare(a.t || ""));
       $("#app").innerHTML = `
         <main class="wrap unit">
           <header class="page-head">
-            <a class="back" href="#/">חזרה</a>
-            <h1>${esc(p.name)}</h1>
-            <p class="muted">עדכון אחרון: ${ago(ps.last)}</p>
+            <a class="back" href="#/unit/${encodeURIComponent(p.id)}">חזרה</a>
+            <h1>${esc(t)}</h1>
+            <p class="muted">${esc(p.name)}</p>
           </header>
 
           <label class="field name-field">
@@ -402,41 +419,40 @@
             <input id="by" type="text" placeholder="שם ותפקיד" value="${esc(getName())}" autocomplete="name">
           </label>
 
-          <section class="teams">
-            ${p.teams.map(t => `
-              <article class="team-card">
-                <h2>${esc(t)}</h2>
-                ${(() => {
-                  const v = mpOf(p.id, t);
-                  const size = v ? +v.size : 0, present = v ? Math.min(+v.present, size) : 0;
-                  const opts = (from, to, cur) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("");
-                  return `
-                  <div class="mp" data-team="${esc(t)}">
-                    <label><span>בקבוצה</span><select class="mp-size"><option value="0" ${!v ? "selected" : ""}>–</option>${opts(1, MAX_TEAM, size)}</select></label>
-                    <label><span>נוכחים</span><select class="mp-present">${opts(0, size || MAX_TEAM, present)}</select></label>
-                    ${v ? `<span class="metric-t">${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}</span>` : ""}
-                  </div>`;
-                })()}
-                ${M().map(m => {
-                  const v = STATE.statuses[key(p.id, t, m.id)];
-                  const cur = v ? v.s : "todo";
-                  return `
-                  <div class="metric">
-                    <div class="metric-top"><span class="metric-name">${esc(m.name)}</span>${v ? `<span class="metric-t">${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}</span>` : ""}</div>
-                    <div class="seg" role="radiogroup" aria-label="${esc(t)} ${esc(m.name)}">
-                      ${STATES.map(s => `<button type="button" role="radio" aria-checked="${s.id === cur}" class="seg-btn ${s.cls} ${s.id === cur ? "on" : ""}" data-team="${esc(t)}" data-metric="${m.id}" data-s="${s.id}">${s.name}</button>`).join("")}
-                    </div>
-                  </div>`;
-                }).join("")}
-              </article>`).join("")}
+          <section class="card">
+            <h2>נוכחות</h2>
+            <div class="mp">
+              <label><span>כמה ב${esc(lbl("teamLabel"))}</span><select id="mp-size"><option value="0" ${!mp ? "selected" : ""}>–</option>${opts(1, MAX_TEAM, size)}</select></label>
+              <label><span>נוכחים</span><select id="mp-present">${opts(0, size || MAX_TEAM, present)}</select></label>
+              ${meta(mp)}
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>כמה הוסמכו</h2>
+            ${!size ? `<p class="muted">כדאי לבחור קודם כמה ב${esc(lbl("teamLabel"))}, כדי שהמסך המרכזי יחשב אחוזים.</p>` : ""}
+            <div class="cert-list">
+              ${M().map(m => {
+                const v = STATE.statuses[key(p.id, t, m.id)];
+                const n = certOf(p.id, t, m.id);
+                return `
+                <div class="cert">
+                  <div class="cert-name"><span class="metric-name">${esc(m.name)}</span>${meta(v)}</div>
+                  <div class="cert-ctl">
+                    <button type="button" class="step" data-m="${m.id}" data-d="-1" aria-label="פחות">−</button>
+                    <select class="cert-sel" data-m="${m.id}">${opts(0, size || MAX_TEAM, Math.min(n, size || MAX_TEAM))}</select>
+                    <button type="button" class="step" data-m="${m.id}" data-d="1" aria-label="יותר">+</button>
+                    ${size ? `<span class="muted">מתוך <bdi>${size}</bdi></span>` : ""}
+                  </div>
+                </div>`;
+              }).join("")}
+            </div>
           </section>
 
           <section class="card incident-form">
             <h2>דיווח תקרית בטיחות</h2>
             <form id="inc-form">
               <div class="form-grid">
-                <label class="field"><span>${esc(lbl("teamLabel"))}</span>
-                  <select name="team"><option value="">כולם</option>${p.teams.map(t => `<option>${esc(t)}</option>`).join("")}</select></label>
                 <label class="field"><span>סוג</span>
                   <select name="category" required>${STATE.config.categories.map(c => `<option>${esc(c)}</option>`).join("")}<option value="__new">+ סוג חדש</option></select></label>
                 <label class="field"><span>חומרה</span>
@@ -458,42 +474,44 @@
           </section>
         </main>`;
 
-      $("#by").addEventListener("change", e => setLocal("statusboard_name", e.target.value.trim()));
-      $$(".seg-btn").forEach(b => b.addEventListener("click", async () => {
+      const needBy = () => {
         const by = $("#by").value.trim();
-        if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return; }
+        if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return ""; }
         setLocal("statusboard_name", by);
-        const group = b.parentElement;
-        $$(".seg-btn", group).forEach(x => { x.classList.remove("on"); x.setAttribute("aria-checked", "false"); });
-        b.classList.add("on"); b.setAttribute("aria-checked", "true");
-        const ok = await mutate("setStatus", { unitId: p.id, team: b.dataset.team, metric: b.dataset.metric, s: b.dataset.s, by });
+        return by;
+      };
+      $("#by").addEventListener("change", e => setLocal("statusboard_name", e.target.value.trim()));
+
+      const sizeSel = $("#mp-size"), presSel = $("#mp-present");
+      const saveMp = async () => {
+        const by = needBy(); if (!by) return;
+        const sz = +sizeSel.value;
+        if (!sz) { toast("לבחור כמה ב" + lbl("teamLabel"), true); return; }
+        const ok = await mutate("setManpower", { unitId: p.id, team: t, size: sz, present: Math.min(+presSel.value, sz), by });
         if (ok) { toast("נשמר"); draw(); }
-      }));
-      $$(".mp").forEach(box => {
-        const sizeSel = $(".mp-size", box), presSel = $(".mp-present", box);
-        const save = async () => {
-          const by = $("#by").value.trim();
-          if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return; }
-          setLocal("statusboard_name", by);
-          const size = +sizeSel.value;
-          if (!size) { toast("לבחור קודם כמה בקבוצה", true); return; }
-          const present = Math.min(+presSel.value, size);
-          const ok = await mutate("setManpower", { unitId: p.id, team: box.dataset.team, size, present, by });
-          if (ok) { toast("נשמר"); draw(); }
-        };
-        sizeSel.addEventListener("change", () => {
-          const size = +sizeSel.value;
-          if (size && (!mpOf(p.id, box.dataset.team) || +presSel.value > size)) presSel.value = String(size);
-          save();
-        });
-        presSel.addEventListener("change", save);
+      };
+      sizeSel.addEventListener("change", () => {
+        const sz = +sizeSel.value;
+        if (sz && (!mp || +presSel.value > sz)) presSel.value = String(sz);
+        saveMp();
       });
+      presSel.addEventListener("change", saveMp);
+
+      const saveCert = async (mid, n) => {
+        const by = needBy(); if (!by) return;
+        const max = size || MAX_TEAM;
+        n = Math.max(0, Math.min(max, n));
+        const ok = await mutate("setStatus", { unitId: p.id, team: t, metric: mid, s: n, by });
+        if (ok) { toast("נשמר"); draw(); }
+      };
+      $$(".cert-sel").forEach(sel => sel.addEventListener("change", () => saveCert(sel.dataset.m, +sel.value)));
+      $$(".step").forEach(b => b.addEventListener("click", () => saveCert(b.dataset.m, certOf(p.id, t, b.dataset.m) + +b.dataset.d)));
+
       const catSel = $("#inc-form [name=category]"), newCat = $("#inc-form .new-cat");
       catSel.addEventListener("change", () => { newCat.hidden = catSel.value !== "__new"; if (!newCat.hidden) $("input", newCat).focus(); });
       $("#inc-form").addEventListener("submit", async e => {
         e.preventDefault();
-        const by = $("#by").value.trim();
-        if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return; }
+        const by = needBy(); if (!by) return;
         const f = new FormData(e.target);
         const when = f.get("when");
         let category = f.get("category");
@@ -506,7 +524,7 @@
           }
         }
         const incident = {
-          unitId: p.id, team: f.get("team"), category, severity: f.get("severity"),
+          unitId: p.id, team: t, category, severity: f.get("severity"),
           desc: f.get("desc").trim(), actions: f.get("actions").trim(), lesson: f.get("lesson").trim(), reporter: by
         };
         if (when) incident.t = new Date(when).toISOString();
@@ -614,6 +632,7 @@
             <label class="field"><span>שם הארגון (לא חובה)</span><input id="s-org" value="${esc(c.org)}"></label>
             <label class="field"><span>כינוי ליחידה</span><input id="s-ul" value="${esc(c.unitLabel)}"></label>
             <label class="field"><span>כינוי לקבוצה</span><input id="s-tl" value="${esc(c.teamLabel)}"></label>
+            <label class="field"><span>שם הכניסה הראשית</span><input id="s-hq" value="${esc(c.hqLabel)}"></label>
           </div>
           <label class="field"><span>נושאים למעקב: שורה לכל נושא, ואם רוצים קיצור למסך: שם | קיצור</span>
             <textarea id="s-metrics" rows="3">${esc(c.metrics.map(m => m.name + (m.short && m.short !== m.name ? " | " + m.short : "")).join("\n"))}</textarea></label>
@@ -656,6 +675,7 @@
         org: $("#s-org").value.trim(),
         unitLabel: $("#s-ul").value.trim() || DEFAULT_CONFIG.unitLabel,
         teamLabel: $("#s-tl").value.trim() || DEFAULT_CONFIG.teamLabel,
+        hqLabel: $("#s-hq").value.trim() || DEFAULT_CONFIG.hqLabel,
         metrics, categories, units
       };
       const ok = await mutate("setConfig", { config });
