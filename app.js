@@ -30,13 +30,12 @@
       { id: "m3", name: "משימה ג׳", short: "משימה ג׳" }
     ],
     categories: ["חום והתייבשות", "פציעה", "רכב", "אש", "ציוד", "אחר"],
-    units: [
-      { id: "a", name: "יחידה 1", teams: ["קבוצה 1", "קבוצה 2", "קבוצה 3", "קבוצה 4"] },
-      { id: "b", name: "יחידה 2", teams: ["קבוצה 5", "קבוצה 6", "קבוצה 7", "קבוצה 8"] },
-      { id: "c", name: "יחידה 3", teams: ["קבוצה 9", "קבוצה 10", "קבוצה 11", "קבוצה 12"] },
-      { id: "d", name: "יחידה 4", teams: ["קבוצה 13", "קבוצה 14", "קבוצה 15", "קבוצה 16"] }
-    ]
+    units: ["a", "b", "c", "d", "e"].map((id, i) => ({
+      id, name: "יחידה " + (i + 1),
+      teams: [1, 2, 3, 4].map(n => "קבוצה " + (i * 4 + n))
+    }))
   };
+  const MAX_TEAM = 15;
   const normConfig = c => {
     const out = Object.assign({}, DEFAULT_CONFIG, c || {});
     if (!Array.isArray(out.units) || !out.units.length) out.units = DEFAULT_CONFIG.units;
@@ -53,7 +52,7 @@
         const raw = localStorage.getItem(LS_KEY);
         if (raw) return JSON.parse(raw);
       } catch (e) { /* ignore */ }
-      return { config: null, statuses: {}, incidents: [] };
+      return { config: null, statuses: {}, incidents: [], manpower: {} };
     },
     write(db) {
       try { localStorage.setItem(LS_KEY, JSON.stringify(db)); } catch (e) { /* ignore */ }
@@ -68,6 +67,9 @@
       if (action === "setStatus") {
         const k = key(payload.unitId, payload.team, payload.metric);
         db.statuses[k] = { s: payload.s, note: payload.note || "", by: payload.by || "", t: now };
+      } else if (action === "setManpower") {
+        db.manpower = db.manpower || {};
+        db.manpower[payload.unitId + "|" + payload.team] = { size: payload.size, present: payload.present, by: payload.by || "", t: now };
       } else if (action === "addIncident") {
         db.incidents.push(Object.assign({ id: "i" + Date.now().toString(36), t: now, status: "open" }, payload.incident));
       } else if (action === "updateIncident") {
@@ -92,19 +94,21 @@
   }
 
   let STATE = null;
+  function normState(st) {
+    st.config = normConfig(st.config);
+    st.statuses = st.statuses || {};
+    st.incidents = st.incidents || [];
+    st.manpower = st.manpower || {};
+    st.fetchedAt = new Date();
+    return st;
+  }
   async function refresh() {
-    STATE = await apiCall("state");
-    STATE.config = normConfig(STATE.config);
-    STATE.statuses = STATE.statuses || {};
-    STATE.incidents = STATE.incidents || [];
-    STATE.fetchedAt = new Date();
+    STATE = normState(await apiCall("state"));
     return STATE;
   }
   async function mutate(action, payload) {
     try {
-      STATE = await apiCall(action, payload);
-      STATE.config = normConfig(STATE.config);
-      STATE.fetchedAt = new Date();
+      STATE = normState(await apiCall(action, payload));
       return true;
     } catch (e) {
       toast("השמירה נכשלה: " + e.message, true);
@@ -181,6 +185,18 @@
       });
     });
     return per;
+  }
+
+  const mpOf = (u, t) => STATE.manpower[u + "|" + t] || null;
+  function unitMp(p) {
+    let present = 0, size = 0, any = false;
+    p.teams.forEach(t => { const v = mpOf(p.id, t); if (v) { any = true; present += +v.present || 0; size += +v.size || 0; } });
+    return { present, size, any };
+  }
+  function totalMp() {
+    let present = 0, size = 0, any = false;
+    STATE.config.units.forEach(p => { const m = unitMp(p); present += m.present; size += m.size; any = any || m.any; });
+    return { present, size, any };
   }
 
   const unitName = id => { const p = STATE.config.units.find(x => x.id === id); return p ? p.name : id; };
@@ -297,12 +313,13 @@
           ${c.org ? `<span class="tv-bat">${esc(c.org)}</span>` : ""}
           <span class="tv-name">${esc(lbl("title"))}</span>
         </div>
-        <div class="tv-metrics" style="--n:${M().length}">
+        <div class="tv-metrics" style="--n:${M().length + 1}">
           ${M().map(m => {
             const b = tot[m.id];
             const pct = b.total ? Math.round((b.done / b.total) * 100) : 0;
             return `<div class="tv-kpi"><span class="kpi-label">${esc(m.name)}</span><span class="kpi-num"><bdi>${pct}%</bdi></span><span class="kpi-sub"><bdi>${b.done}/${b.total}</bdi></span>${bar(b.done, b.doing, b.total)}</div>`;
           }).join("")}
+          ${(() => { const mp = totalMp(); return `<div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num"><bdi>${mp.any ? mp.present : "–"}</bdi></span><span class="kpi-sub">${mp.any ? `מתוך <bdi>${mp.size}</bdi>` : "לא עודכן"}</span>${bar(mp.present, 0, mp.size)}</div>`; })()}
         </div>
         <div class="tv-time">
           <span id="tv-clock" class="tv-clock">${hhmm(now)}</span>
@@ -322,13 +339,14 @@
               <h2>${esc(p.name)}</h2>
               <span class="tvu-upd ${isStale ? "stale" : ""}">${ago(ps.last)}</span>
             </header>
+            ${(() => { const mp = unitMp(p); return `<div class="tvu-mp">נוכחים <b><bdi>${mp.any ? mp.present + "/" + mp.size : "–"}</bdi></b></div>`; })()}
             <div class="tvu-sum" style="--n:${M().length}">
               ${M().map(m => { const s = ps.per[m.id]; return `<div class="tvu-sum-cell"><span>${esc(m.short)}</span><b><bdi>${s.done}/${s.total}</bdi></b>${bar(s.done, s.doing, s.total)}</div>`; }).join("")}
             </div>
             <table class="tvu-grid">
               <thead><tr><th>${esc(lbl("teamLabel"))}</th>${M().map(m => `<th>${esc(m.short)}</th>`).join("")}</tr></thead>
               <tbody>
-                ${p.teams.map(t => `<tr><th>${esc(shortTeam(t))}</th>${M().map(m => {
+                ${p.teams.map(t => `<tr><th>${esc(shortTeam(t))}${(() => { const v = mpOf(p.id, t); return v ? `<small><bdi>${v.present}/${v.size}</bdi></small>` : ""; })()}</th>${M().map(m => {
                   const v = STATE.statuses[key(p.id, t, m.id)];
                   const s = stateOf(v ? v.s : "todo");
                   return `<td><span class="pill ${s.cls}">${s.name}</span></td>`;
@@ -353,7 +371,7 @@
           ${sevCounts.map(x => `<div class="sev-row sev-${x.s.id}"><span>${x.s.name}</span><span class="sev-bar"><span style="inline-size:${(x.n / maxSev) * 100}%"></span></span><b>${x.n}</b></div>`).join("")}
         </div>
         <ol class="saf-list">
-          ${inc.slice(0, 6).map(i => `
+          ${inc.slice(0, 3).map(i => `
             <li class="${i.status === "closed" ? "closed" : ""}">
               <span class="dot sev-${esc(i.severity)}"></span>
               <span class="saf-where">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""}</span>
@@ -388,6 +406,17 @@
             ${p.teams.map(t => `
               <article class="team-card">
                 <h2>${esc(t)}</h2>
+                ${(() => {
+                  const v = mpOf(p.id, t);
+                  const size = v ? +v.size : 0, present = v ? Math.min(+v.present, size) : 0;
+                  const opts = (from, to, cur) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("");
+                  return `
+                  <div class="mp" data-team="${esc(t)}">
+                    <label><span>בקבוצה</span><select class="mp-size"><option value="0" ${!v ? "selected" : ""}>–</option>${opts(1, MAX_TEAM, size)}</select></label>
+                    <label><span>נוכחים</span><select class="mp-present">${opts(0, size || MAX_TEAM, present)}</select></label>
+                    ${v ? `<span class="metric-t">${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}</span>` : ""}
+                  </div>`;
+                })()}
                 ${M().map(m => {
                   const v = STATE.statuses[key(p.id, t, m.id)];
                   const cur = v ? v.s : "todo";
@@ -409,12 +438,13 @@
                 <label class="field"><span>${esc(lbl("teamLabel"))}</span>
                   <select name="team"><option value="">כולם</option>${p.teams.map(t => `<option>${esc(t)}</option>`).join("")}</select></label>
                 <label class="field"><span>סוג</span>
-                  <select name="category" required>${STATE.config.categories.map(c => `<option>${c}</option>`).join("")}</select></label>
+                  <select name="category" required>${STATE.config.categories.map(c => `<option>${esc(c)}</option>`).join("")}<option value="__new">+ סוג חדש</option></select></label>
                 <label class="field"><span>חומרה</span>
                   <select name="severity" required>${SEVERITIES.map(s => `<option value="${s.id}">${s.name}</option>`).join("")}</select></label>
                 <label class="field"><span>מתי</span>
                   <input name="when" type="datetime-local"></label>
               </div>
+              <label class="field new-cat" hidden><span>סוג האירוע החדש</span><input name="newCategory" type="text" placeholder="למשל: עקיצה, החלקה"></label>
               <label class="field"><span>מה קרה</span><textarea name="desc" rows="3" required placeholder="תיאור קצר: מה, איפה, מי היה מעורב"></textarea></label>
               <label class="field"><span>מה נעשה</span><textarea name="actions" rows="2" placeholder="טיפול מיידי, פינוי, דיווח לגורמים"></textarea></label>
               <label class="field"><span>לקח</span><textarea name="lesson" rows="2" placeholder="מה משנים כדי שזה לא יחזור"></textarea></label>
@@ -439,14 +469,44 @@
         const ok = await mutate("setStatus", { unitId: p.id, team: b.dataset.team, metric: b.dataset.metric, s: b.dataset.s, by });
         if (ok) { toast("נשמר"); draw(); }
       }));
+      $$(".mp").forEach(box => {
+        const sizeSel = $(".mp-size", box), presSel = $(".mp-present", box);
+        const save = async () => {
+          const by = $("#by").value.trim();
+          if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return; }
+          setLocal("statusboard_name", by);
+          const size = +sizeSel.value;
+          if (!size) { toast("לבחור קודם כמה בקבוצה", true); return; }
+          const present = Math.min(+presSel.value, size);
+          const ok = await mutate("setManpower", { unitId: p.id, team: box.dataset.team, size, present, by });
+          if (ok) { toast("נשמר"); draw(); }
+        };
+        sizeSel.addEventListener("change", () => {
+          const size = +sizeSel.value;
+          if (size && (!mpOf(p.id, box.dataset.team) || +presSel.value > size)) presSel.value = String(size);
+          save();
+        });
+        presSel.addEventListener("change", save);
+      });
+      const catSel = $("#inc-form [name=category]"), newCat = $("#inc-form .new-cat");
+      catSel.addEventListener("change", () => { newCat.hidden = catSel.value !== "__new"; if (!newCat.hidden) $("input", newCat).focus(); });
       $("#inc-form").addEventListener("submit", async e => {
         e.preventDefault();
         const by = $("#by").value.trim();
         if (!by) { toast("למלא קודם מי מעדכן", true); $("#by").focus(); return; }
         const f = new FormData(e.target);
         const when = f.get("when");
+        let category = f.get("category");
+        if (category === "__new") {
+          category = (f.get("newCategory") || "").trim();
+          if (!category) { toast("לכתוב את סוג האירוע", true); return; }
+          if (!STATE.config.categories.includes(category)) {
+            const cfg = Object.assign({}, STATE.config, { categories: STATE.config.categories.concat(category) });
+            if (!(await mutate("setConfig", { config: cfg }))) return;
+          }
+        }
         const incident = {
-          unitId: p.id, team: f.get("team"), category: f.get("category"), severity: f.get("severity"),
+          unitId: p.id, team: f.get("team"), category, severity: f.get("severity"),
           desc: f.get("desc").trim(), actions: f.get("actions").trim(), lesson: f.get("lesson").trim(), reporter: by
         };
         if (when) incident.t = new Date(when).toISOString();

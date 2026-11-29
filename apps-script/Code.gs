@@ -7,6 +7,7 @@
 const SHEET_STATUS = "סטטוסים";
 const SHEET_INC = "תקריות";
 const SHEET_CFG = "הגדרות";
+const SHEET_MP = "נוכחות";
 const INC_COLS = ["id", "t", "unitId", "team", "category", "severity", "desc", "actions", "lesson", "reporter", "status", "updated"];
 
 function doGet(e) {
@@ -32,6 +33,7 @@ function doPost(e) {
     const p = body.payload || {};
     const now = new Date().toISOString();
     if (body.action === "setStatus") setStatus_(p, now);
+    else if (body.action === "setManpower") setManpower_(p, now);
     else if (body.action === "addIncident") addIncident_(p.incident || {}, now);
     else if (body.action === "updateIncident") updateIncident_(p.id, p.patch || {}, now);
     else if (body.action === "setConfig") setConfig_(p.config);
@@ -54,7 +56,11 @@ function readState_() {
   const cfgCell = sheet_(SHEET_CFG, ["config"]).getRange(2, 1).getValue();
   let config = null;
   try { config = cfgCell ? JSON.parse(cfgCell) : null; } catch (err) { config = null; }
-  return { config, statuses, incidents };
+  const manpower = {};
+  sheet_(SHEET_MP, ["key", "size", "present", "by", "t"]).getDataRange().getValues().slice(1).forEach(r => {
+    if (r[0]) manpower[r[0]] = { size: Number(r[1]) || 0, present: Number(r[2]) || 0, by: r[3], t: r[4] instanceof Date ? r[4].toISOString() : r[4] };
+  });
+  return { config, statuses, incidents, manpower };
 }
 
 /* ---------- כתיבה ---------- */
@@ -67,6 +73,18 @@ function setStatus_(p, now) {
   if (idx > 0) sh.getRange(idx + 1, 1, 1, row.length).setValues([row]);
   else sh.appendRow(row);
   log_(p, now);
+}
+
+function setManpower_(p, now) {
+  const sh = sheet_(SHEET_MP, ["key", "size", "present", "by", "t"]);
+  const k = [p.unitId, p.team].join("|");
+  const size = Math.max(0, Math.min(15, Number(p.size) || 0));
+  const present = Math.max(0, Math.min(size, Number(p.present) || 0));
+  const keys = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(r => r[0]);
+  const row = [k, size, present, p.by || "", now];
+  const idx = keys.indexOf(k);
+  if (idx > 0) sh.getRange(idx + 1, 1, 1, row.length).setValues([row]);
+  else sh.appendRow(row);
 }
 
 function addIncident_(inc, now) {
