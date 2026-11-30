@@ -208,6 +208,7 @@
       $("#app").innerHTML = `<main class="wrap"><h1>אין חיבור לשרת</h1><p class="muted">${esc(e.message)}</p><button class="btn" onclick="location.reload()">לנסות שוב</button></main>`;
       return;
     }
+    if (page !== "tv" && page !== "settings") autoRefresh();
     if (page === "tv") return renderTV();
     if (page === "unit" && arg) return renderUnit(decodeURIComponent(arg));
     if (page === "team" && arg && arg2 != null) return renderTeam(decodeURIComponent(arg), +arg2);
@@ -217,6 +218,25 @@
     renderHome();
   }
   window.addEventListener("hashchange", route);
+
+  /* רענון אוטומטי לכל המסכים. לא מרנדר מחדש באמצע הקלדה, כדי לא למחוק טופס שמתמלא */
+  const REFRESH_MS = (CFG.REFRESH_SECONDS || 120) * 1000;
+  function busyTyping() {
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    return [...document.querySelectorAll("form textarea, form input[type=text], form input:not([type])")]
+      .some(el => el.id !== "by" && el.value.trim() !== "");
+  }
+  function autoRefresh() {
+    const h = location.hash;
+    timers.push(setInterval(async () => {
+      if (document.hidden || busyTyping() || location.hash !== h) return;
+      const y = window.scrollY;
+      await route();
+      window.scrollTo(0, y);
+    }, REFRESH_MS));
+  }
+  const everyText = () => { const s = CFG.REFRESH_SECONDS || 120; return s % 60 === 0 ? (s === 60 ? "כל דקה" : `כל ${s / 60} דקות`) : `כל ${s} שניות`; };
   window.addEventListener("storage", e => { if (e.key === LS_KEY && location.hash.startsWith("#/tv")) refresh().then(drawTV); });
 
   /* ---------- קוד גישה ---------- */
@@ -266,7 +286,7 @@
         </header>
         <a class="tile tile-tv" href="#/tv">
           <span class="tile-title">מסך לטלוויזיה</span>
-          <span class="tile-sub">סיכום לפי ${esc(lbl("unitLabel"))}. מתרענן לבד כל ${CFG.REFRESH_SECONDS || 20} שניות</span>
+          <span class="tile-sub">סיכום לפי ${esc(lbl("unitLabel"))}. מתרענן לבד ${everyText()}</span>
         </a>
         <div class="tile-row hq-row">
           <a class="tile" href="#/incidents"><span class="tile-title">יומן תקריות</span><span class="tile-sub">סיכום, סינון וייצוא</span></a>
@@ -283,7 +303,7 @@
     timers.push(setInterval(() => { const el = $("#tv-clock"); if (el) el.textContent = hhmm(new Date()); }, 1000 * 10));
     timers.push(setInterval(async () => {
       try { await refresh(); drawTV(); } catch (e) { const el = $("#tv-sync"); if (el) el.classList.add("bad"); }
-    }, (CFG.REFRESH_SECONDS || 20) * 1000));
+    }, REFRESH_MS));
   }
 
   function bar(done, doing, total) {
