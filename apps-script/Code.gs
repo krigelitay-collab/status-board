@@ -24,6 +24,11 @@ function doPost(e) {
   try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ error: "בקשה לא תקינה" }); }
 
   const code = accessCode_();
+  // הגדרה ראשונה: כשעדיין אין קוד, הבקשה הראשונה עם init קובעת אותו
+  if (!code && body.action === "init" && body.code) {
+    PropertiesService.getScriptProperties().setProperty("ACCESS_CODE", String(body.code));
+    return json_({ ok: true });
+  }
   if (code && String(body.code || "") !== code) return json_({ error: "auth" });
   if (body.action === "state") return json_(readState_());
 
@@ -133,4 +138,9 @@ function sheet_(name, headers) {
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** להרצה פעם אחת מהעורך: מאשר הרשאות ויוצר את הלשוניות */
+function authorize() {
+  readState_();
 }
