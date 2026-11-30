@@ -296,10 +296,34 @@
   }
 
   /* ---------- מסך טלוויזיה ---------- */
+  /* מסך מתחלף: סיכום, דירוג, בטיחות. מתחלף כל ROTATE_SECONDS; חצים או לחיצה על שם המסך מעבירים ידנית */
+  const TV_VIEWS = [{ id: "sum", name: "סיכום" }, { id: "rank", name: "דירוג" }, { id: "safety", name: "בטיחות" }];
+  const ROTATE_MS = (CFG.ROTATE_SECONDS || 30) * 1000;
+  let tvView = 0, tvViewAt = Date.now(), tvRotTimer = null;
+  function tvGo(i) {
+    tvView = (i + TV_VIEWS.length) % TV_VIEWS.length;
+    tvViewAt = Date.now();
+    drawTV();
+  }
+  function tvKeys(e) {
+    if (!location.hash.startsWith("#/tv")) return;
+    if (e.key === "ArrowLeft") { tvGo(tvView + 1); restartRotation(); }
+    if (e.key === "ArrowRight") { tvGo(tvView - 1); restartRotation(); }
+  }
+  function restartRotation() {
+    if (tvRotTimer) clearInterval(tvRotTimer);
+    tvRotTimer = setInterval(() => { if (!location.hash.startsWith("#/tv")) return; tvGo(tvView + 1); }, ROTATE_MS);
+    timers.push(tvRotTimer);
+  }
+  window.addEventListener("keydown", tvKeys);
+
   function renderTV() {
     document.body.className = "tv";
     $("#app").innerHTML = `<div class="tv-root" id="tv"></div>`;
+    tvViewAt = Date.now();
     drawTV();
+    restartRotation();
+    $("#tv").addEventListener("click", e => { const b = e.target.closest("[data-view]"); if (b) { tvGo(+b.dataset.view); restartRotation(); } });
     timers.push(setInterval(() => { const el = $("#tv-clock"); if (el) el.textContent = hhmm(new Date()); }, 1000 * 10));
     timers.push(setInterval(async () => {
       try { await refresh(); drawTV(); } catch (e) { const el = $("#tv-sync"); if (el) el.classList.add("bad"); }
@@ -345,7 +369,11 @@
           <span class="tv-date">יום ${esc(dayName.replace("יום ", ""))} · ${ddmm(now)}</span>
           <span id="tv-sync" class="tv-sync">${DEMO ? "הדגמה · " : ""}עודכן ${hhmm(STATE.fetchedAt)}</span>
         </div>
+        <nav class="tv-views" aria-label="מסכים">
+          ${TV_VIEWS.map((v, i) => `<button type="button" data-view="${i}" class="${i === tvView ? "on" : ""}" ${i === tvView ? 'aria-current="true"' : ""}>${v.name}${i === tvView ? `<span class="tv-prog" style="animation-duration:${ROTATE_MS}ms;animation-delay:-${Math.min(ROTATE_MS, Date.now() - tvViewAt)}ms"></span>` : ""}</button>`).join("")}
+        </nav>
       </header>
+      ${TV_VIEWS[tvView].id === "rank" ? drawRank() : TV_VIEWS[tvView].id === "safety" ? drawSafety(inc, open) : `
 
       <section class="tv-units" style="--cols:${c.units.length}">
         ${c.units.map(p => {
@@ -394,7 +422,73 @@
               <span class="saf-t">${fmtT(i.t)}${i.status === "closed" ? " · נסגר" : ""}</span>
             </li>`).join("") || `<li class="empty">לא דווחו תקריות</li>`}
         </ol>
-      </aside>`;
+      </aside>`}`;
+  }
+
+  /* דירוג: לכל נושא, היחידות לפי אחוז מוסמכים */
+  function drawRank() {
+    const pct = (n, d) => d ? Math.round((n / d) * 100) : null;
+    const rows = STATE.config.units.map(p => { const s = unitStats(p); return { p, s, size: s.mp.size }; });
+    const avg = r => { const v = M().map(m => pct(r.s.per[m.id], r.size)); return r.size ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+    const col = (title, list) => `
+      <div class="rk-col">
+        <h2>${esc(title)}</h2>
+        <ol class="rk-list">
+          ${list.map((x, i) => `
+            <li class="${i === 0 && x.v != null ? "top" : ""}">
+              <span class="rk-pos">${x.v == null ? "–" : i + 1}</span>
+              <span class="rk-name">${esc(x.name)}</span>
+              <span class="rk-v"><bdi>${x.v == null ? "–" : x.v + "%"}</bdi></span>
+              ${bar(x.v || 0, 0, 100)}
+              <span class="rk-sub">${x.sub}</span>
+            </li>`).join("")}
+        </ol>
+      </div>`;
+    const sortL = l => l.sort((a, b) => (b.v ?? -1) - (a.v ?? -1));
+    return `<section class="tv-panel tv-rank" style="--n:${M().length + 1}">
+      ${col("ממוצע כל הנושאים", sortL(rows.map(r => ({ name: r.p.name, v: avg(r), sub: r.size ? `<bdi>${r.size}</bdi> אנשים` : "לא עודכן" }))))}
+      ${M().map(m => col(m.name, sortL(rows.map(r => ({ name: r.p.name, v: pct(r.s.per[m.id], r.size), sub: `הוסמכו <bdi>${r.s.per[m.id]}${r.size ? "/" + r.size : ""}</bdi>` }))))).join("")}
+    </section>`;
+  }
+
+  /* בטיחות: 7 הימים האחרונים */
+  function drawSafety(inc, open) {
+    const since = Date.now() - 7 * 864e5;
+    const week = inc.filter(i => i.t && new Date(i.t).getTime() >= since);
+    const byCat = {};
+    week.forEach(i => { byCat[i.category] = (byCat[i.category] || 0) + 1; });
+    const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const maxCat = Math.max(1, ...cats.map(c => c[1]));
+    const units = STATE.config.units.map(p => ({ p, n: week.filter(i => i.unitId === p.id).length, o: open.filter(i => i.unitId === p.id).length }));
+    const maxU = Math.max(1, ...units.map(u => u.n));
+    const sevN = id => week.filter(i => i.severity === id).length;
+    return `<section class="tv-panel tv-saf">
+      <div class="sf-kpis">
+        <div><b>${week.length}</b><span>תקריות ב-7 הימים האחרונים</span></div>
+        <div><b class="${open.length ? "warn" : ""}">${open.length}</b><span>פתוחות עכשיו</span></div>
+        ${SEVERITIES.map(s => `<div class="sev-${s.id}"><b>${sevN(s.id)}</b><span>${s.name}</span></div>`).join("")}
+      </div>
+      <div class="sf-box">
+        <h2>לפי ${esc(lbl("unitLabel"))}</h2>
+        ${units.map(u => `<div class="sf-row"><span>${esc(u.p.name)}</span><span class="sev-bar"><span style="inline-size:${(u.n / maxU) * 100}%"></span></span><b>${u.n}</b>${u.o ? `<small>${u.o} פתוחות</small>` : "<small></small>"}</div>`).join("")}
+      </div>
+      <div class="sf-box">
+        <h2>לפי סוג</h2>
+        ${cats.length ? cats.slice(0, 7).map(([c, n]) => `<div class="sf-row"><span>${esc(c)}</span><span class="sev-bar"><span style="inline-size:${(n / maxCat) * 100}%"></span></span><b>${n}</b><small></small></div>`).join("") : `<p class="muted">לא דווחו תקריות השבוע</p>`}
+      </div>
+      <div class="sf-box sf-latest">
+        <h2>אחרונות</h2>
+        <ol class="saf-list">
+          ${week.slice(0, 6).map(i => `
+            <li class="${i.status === "closed" ? "closed" : ""}">
+              <span class="dot sev-${esc(i.severity)}"></span>
+              <span class="saf-where">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""}</span>
+              <span class="saf-what">${esc(i.category)}${i.desc ? ": " + esc(i.desc) : ""}</span>
+              <span class="saf-t">${fmtT(i.t)}${i.status === "closed" ? " · נסגר" : ""}</span>
+            </li>`).join("") || `<li class="empty">לא דווחו תקריות</li>`}
+        </ol>
+      </div>
+    </section>`;
   }
 
   /* ---------- בחירת קבוצה ---------- */

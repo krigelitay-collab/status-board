@@ -1,2 +1,4 @@
 .clasp.json
 .DS_Store
+.preview/
+.claude/
