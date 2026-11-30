@@ -479,7 +479,7 @@
       <div class="sf-box sf-latest">
         <h2>אחרונות</h2>
         <ol class="saf-list">
-          ${week.slice(0, 6).map(i => `
+          ${week.slice(0, 5).map(i => `
             <li class="${i.status === "closed" ? "closed" : ""}">
               <span class="dot sev-${esc(i.severity)}"></span>
               <span class="saf-where">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""}</span>
