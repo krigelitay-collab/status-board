@@ -456,7 +456,7 @@
                   ${bar(ps.per[m.id], 0, size)}
                 </div>`).join("")}
             </div>
-            ${pOpen ? `<footer class="tvu-inc">${pOpen} תקריות פתוחות</footer>` : ""}
+            ${pOpen ? `<footer class="tvu-inc">${pOpen === 1 ? "תקרית פתוחה אחת" : pOpen + " תקריות פתוחות"}</footer>` : ""}
           </article>`;
         }).join("")}
       </section>
@@ -534,7 +534,7 @@
       </div>
       <div class="sf-box">
         <h2>לפי ${esc(lbl("unitLabel"))}</h2>
-        ${units.map(u => `<div class="sf-row"><span>${esc(u.p.name)}</span><span class="sev-bar"><span style="inline-size:${(u.n / maxU) * 100}%"></span></span><b>${u.n}</b>${u.o ? `<small>${u.o} פתוחות</small>` : "<small></small>"}</div>`).join("")}
+        ${units.map(u => `<div class="sf-row"><span>${esc(u.p.name)}</span><span class="sev-bar"><span style="inline-size:${(u.n / maxU) * 100}%"></span></span><b>${u.n}</b>${u.o ? `<small>${u.o === 1 ? "פתוחה אחת" : u.o + " פתוחות"}</small>` : "<small></small>"}</div>`).join("")}
       </div>
       <div class="sf-box">
         <h2>לפי סוג</h2>
