@@ -445,7 +445,7 @@
           <article class="tv-unit" style="--i:${pi}">
             <header class="tvu-head">
               <h2>${esc(p.name)}</h2>
-              <span class="tvu-upd ${isStale ? "stale" : ""}">${isStale ? (ps.last ? "לא עודכן " + ago(ps.last).replace("לפני ", "") : "לא עודכן") : ago(ps.last)}</span>
+              <span class="tvu-upd ${isStale ? "stale" : ""}">${isStale ? (ps.last ? "ישן · " + ago(ps.last).replace("לפני ", "") : "לא עודכן") : ago(ps.last)}</span>
             </header>
             <div class="tvu-mp"><span>נוכחים <b><bdi>${ps.mp.any ? ps.mp.present + "/" + size : "–"}</bdi></b></span><span class="tvu-rep ${ps.reported < ps.teams ? "miss" : ""}"><bdi>${ps.reported}/${ps.teams}</bdi> עדכנו</span></div>
             <div class="tvu-rows">
