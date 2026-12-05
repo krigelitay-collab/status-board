@@ -8,11 +8,16 @@ const SHEET_STATUS = "סטטוסים";
 const SHEET_INC = "תקריות";
 const SHEET_CFG = "הגדרות";
 const SHEET_MP = "נוכחות";
-const INC_COLS = ["id", "t", "unitId", "team", "category", "severity", "desc", "actions", "lesson", "reporter", "status", "updated"];
+const INC_COLS = ["id", "t", "unitId", "team", "category", "severity", "desc", "actions", "lesson", "reporter", "status", "updated", "closedAt"];
+const HIST_COLS = ["t", "unitId", "team", "metric", "s", "by"];
 
 function doGet(e) {
   if (accessCode_()) return json_({ error: "auth" });
   return json_(readState_());
+}
+
+function adminCode_() {
+  return PropertiesService.getScriptProperties().getProperty("ADMIN_CODE") || "";
 }
 
 function accessCode_() {
@@ -30,6 +35,13 @@ function doPost(e) {
     return json_({ ok: true });
   }
   if (code && String(body.code || "") !== code) return json_({ error: "auth" });
+  // קוד הנהלה (לא חובה): כשמוגדר ב-ADMIN_CODE, נדרש לשמירת הגדרות
+  const admin = adminCode_();
+  if (!admin && body.action === "initAdmin" && body.admin) {
+    PropertiesService.getScriptProperties().setProperty("ADMIN_CODE", String(body.admin));
+    return json_({ ok: true });
+  }
+  if (admin && body.action === "setConfig" && String(body.admin || "") !== admin) return json_({ error: "admin" });
   if (body.action === "state") return json_(readState_());
 
   const lock = LockService.getScriptLock();
@@ -42,6 +54,7 @@ function doPost(e) {
     else if (body.action === "addIncident") addIncident_(p.incident || {}, now);
     else if (body.action === "updateIncident") updateIncident_(p.id, p.patch || {}, now);
     else if (body.action === "setConfig") setConfig_(p.config);
+    else if (body.action === "addCategory") addCategory_(p.category);
     else return json_({ error: "פעולה לא מוכרת" });
   } finally {
     lock.releaseLock();
@@ -90,6 +103,18 @@ function setManpower_(p, now) {
   const idx = keys.indexOf(k);
   if (idx > 0) sh.getRange(idx + 1, 1, 1, row.length).setValues([row]);
   else sh.appendRow(row);
+  log_({ unitId: p.unitId, team: p.team, metric: "נוכחות", s: present + "/" + size, by: p.by }, now);
+}
+
+function addCategory_(category) {
+  category = String(category || "").trim();
+  if (!category) return;
+  const cell = sheet_(SHEET_CFG, ["config"]).getRange(2, 1);
+  let config = null;
+  try { config = JSON.parse(cell.getValue()); } catch (err) { return; }
+  if (!config) return;
+  config.categories = config.categories || [];
+  if (config.categories.indexOf(category) < 0) { config.categories.push(category); cell.setValue(JSON.stringify(config)); }
 }
 
 function addIncident_(inc, now) {
@@ -107,6 +132,8 @@ function updateIncident_(id, patch, now) {
   const idx = ids.indexOf(id);
   if (idx < 1) return;
   patch.updated = now;
+  if (patch.status === "closed") patch.closedAt = now;
+  else if (patch.status === "open") patch.closedAt = "";
   Object.keys(patch).forEach(k => {
     const col = INC_COLS.indexOf(k);
     if (col > 0) sh.getRange(idx + 1, col + 1).setValue(String(patch[k]));
@@ -120,7 +147,7 @@ function setConfig_(config) {
 
 /** היסטוריה: כל שינוי סטטוס נרשם, כדי שאפשר יהיה לשחזר מי עדכן מה ומתי */
 function log_(p, now) {
-  sheet_("היסטוריה", ["t", "unitId", "team", "metric", "s", "by"]).appendRow([now, p.unitId, p.team, p.metric, p.s, p.by || ""]);
+  sheet_("היסטוריה", HIST_COLS).appendRow([now, p.unitId, p.team, p.metric, p.s, p.by || ""]);
 }
 
 /* ---------- עזרים ---------- */
@@ -132,6 +159,9 @@ function sheet_(name, headers) {
     sh.appendRow(headers);
     sh.setFrozenRows(1);
     sh.setRightToLeft(true);
+  } else if (sh.getLastColumn() < headers.length) {
+    // עמודה חדשה שנוספה לקוד (למשל closedAt): משלימים את הכותרת
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
   }
   return sh;
 }

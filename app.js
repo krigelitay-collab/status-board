@@ -76,9 +76,13 @@
         db.incidents.push(Object.assign({ id: "i" + Date.now().toString(36), t: now, status: "open" }, payload.incident));
       } else if (action === "updateIncident") {
         const it = db.incidents.find(x => x.id === payload.id);
-        if (it) Object.assign(it, payload.patch, { updated: now });
+        if (it) Object.assign(it, payload.patch, { updated: now }, payload.patch.status ? { closedAt: payload.patch.status === "closed" ? now : "" } : {});
       } else if (action === "setConfig") {
         db.config = payload.config;
+      } else if (action === "addCategory") {
+        db.config = db.config || JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+        db.config.categories = db.config.categories || DEFAULT_CONFIG.categories.slice();
+        if (!db.config.categories.includes(payload.category)) db.config.categories.push(payload.category);
       }
       demoStore.write(db);
       return db;
@@ -87,10 +91,11 @@
     const res = await fetch(API, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action, payload, code: getEditCode() })
+      body: JSON.stringify({ action, payload, code: getEditCode(), admin: getAdminCode() })
     });
     const data = await res.json();
     if (data.error === "auth") { const e = new Error("קוד גישה שגוי"); e.auth = true; throw e; }
+    if (data.error === "admin") throw new Error("צריך קוד הנהלה (בהגדרות)");
     if (data.error) throw new Error(data.error);
     return data;
   }
@@ -118,6 +123,23 @@
     }
   }
 
+  // שליחה עם ניסיונות חוזרים (קליטה חלשה בשטח). בזמן שליחה הרענון האוטומטי מחכה
+  let PENDING = 0;
+  async function send(action, payload) {
+    PENDING++;
+    try {
+      for (let i = 0; i < 4; i++) {
+        try { STATE = normState(await apiCall(action, payload)); return true; }
+        catch (e) {
+          if (e.auth || /קוד/.test(e.message)) { toast("השמירה נכשלה: " + e.message, true); return false; }
+          await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+        }
+      }
+      toast("אין חיבור. העדכון לא נשמר", true);
+      return false;
+    } finally { PENDING--; }
+  }
+
   /* ---------- עזרים ---------- */
   const key = (p, t, m) => p + "|" + t + "|" + m;
   const $ = (s, r) => (r || document).querySelector(s);
@@ -142,6 +164,7 @@
     if (h < 24) return "לפני " + h + " שע׳";
     return fmtT(iso);
   }
+  function getAdminCode() { try { return localStorage.getItem("statusboard_admin") || ""; } catch (e) { return ""; } }
   function getEditCode() { try { return localStorage.getItem("statusboard_code") || ""; } catch (e) { return ""; } }
   function getName() { try { return localStorage.getItem("statusboard_name") || ""; } catch (e) { return ""; } }
   function setLocal(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
@@ -159,22 +182,24 @@
   const certOf = (u, t, m) => { const v = STATE.statuses[key(u, t, m)]; return v ? (parseInt(v.s, 10) || 0) : 0; };
 
   function unitStats(p) {
-    const per = {};
+    const per = {}, has = {};
     let last = null;
+    const reported = new Set();
     const touch = v => { if (v && v.t && (!last || v.t > last)) last = v.t; };
     M().forEach(m => {
       let n = 0;
-      p.teams.forEach(t => { const v = STATE.statuses[key(p.id, t, m.id)]; if (v) { n += parseInt(v.s, 10) || 0; touch(v); } });
+      p.teams.forEach(t => { const v = STATE.statuses[key(p.id, t, m.id)]; if (v) { n += parseInt(v.s, 10) || 0; touch(v); has[m.id] = true; reported.add(t); } });
       per[m.id] = n;
     });
-    p.teams.forEach(t => touch(mpOf(p.id, t)));
-    return { per, last, mp: unitMp(p) };
+    p.teams.forEach(t => { const v = mpOf(p.id, t); if (v) { touch(v); reported.add(t); } });
+    return { per, has, last, mp: unitMp(p), reported: reported.size, teams: p.teams.length };
   }
 
   function totalStats() {
-    const per = {};
+    const per = {}, has = {};
     M().forEach(m => { per[m.id] = 0; });
-    STATE.config.units.forEach(p => { const s = unitStats(p).per; M().forEach(m => { per[m.id] += s[m.id]; }); });
+    STATE.config.units.forEach(p => { const s = unitStats(p); M().forEach(m => { per[m.id] += s.per[m.id]; if (s.has[m.id]) has[m.id] = true; }); });
+    per._has = has;
     return per;
   }
 
@@ -200,6 +225,7 @@
   async function route() {
     clearTimers();
     document.body.className = QUIET ? "quiet" : "";
+    document.documentElement.classList.remove("tv");
     const h = location.hash.replace(/^#\/?/, "");
     const [page, arg, arg2] = h.split("/");
     try {
@@ -231,7 +257,7 @@
   function autoRefresh() {
     const h = location.hash;
     timers.push(setInterval(async () => {
-      if (document.hidden || busyTyping() || location.hash !== h) return;
+      if (document.hidden || PENDING || busyTyping() || location.hash !== h) return;
       const y = window.scrollY;
       QUIET = true;
       await route();
@@ -323,6 +349,7 @@
 
   function renderTV() {
     document.body.className = "tv";
+    document.documentElement.classList.add("tv");
     $("#app").innerHTML = `<div class="tv-root" id="tv"></div>`;
     tvViewAt = Date.now();
     $("#tv").classList.add("first");
@@ -395,7 +422,7 @@
         </div>
         <div class="tv-metrics" style="--n:${M().length + 1}">
           <div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num" data-k="k-mp"><bdi>${mpAll.any ? mpAll.present : "–"}</bdi></span><span class="kpi-sub">${mpAll.any ? `מתוך <bdi>${mpAll.size}</bdi>` : "לא עודכן"}</span>${bar(mpAll.present, 0, mpAll.size)}</div>
-          ${M().map((m, mi) => `<div class="tv-kpi" style="--i:${mi + 1}"><span class="kpi-label" title="${esc(m.name)}">${esc(m.short || m.name)}</span><span class="kpi-num" data-k="k-${esc(m.id)}"><bdi>${mpAll.size ? pct(tot[m.id], mpAll.size) + "%" : tot[m.id]}</bdi></span><span class="kpi-sub">הוסמכו <bdi>${tot[m.id]}${mpAll.size ? "/" + mpAll.size : ""}</bdi></span>${bar(tot[m.id], 0, mpAll.size)}</div>`).join("")}
+          ${M().map((m, mi) => `<div class="tv-kpi" style="--i:${mi + 1}"><span class="kpi-label" title="${esc(m.name)}">${esc(m.short || m.name)}</span><span class="kpi-num" data-k="k-${esc(m.id)}"><bdi>${!tot._has[m.id] ? "–" : mpAll.size ? pct(tot[m.id], mpAll.size) + "%" : tot[m.id]}</bdi></span><span class="kpi-sub">${tot._has[m.id] ? `הוסמכו <bdi>${tot[m.id]}${mpAll.size ? "/" + mpAll.size : ""}</bdi>` : "לא עודכן"}</span>${bar(tot[m.id], 0, mpAll.size)}</div>`).join("")}
         </div>
         <div class="tv-time">
           <span id="tv-clock" class="tv-clock">${hhmm(now)}</span>
@@ -418,14 +445,14 @@
           <article class="tv-unit" style="--i:${pi}">
             <header class="tvu-head">
               <h2>${esc(p.name)}</h2>
-              <span class="tvu-upd ${isStale ? "stale" : ""}">${ago(ps.last)}</span>
+              <span class="tvu-upd ${isStale ? "stale" : ""}">${isStale ? (ps.last ? "לא עודכן " + ago(ps.last).replace("לפני ", "") : "לא עודכן") : ago(ps.last)}</span>
             </header>
-            <div class="tvu-mp">נוכחים <b><bdi>${ps.mp.any ? ps.mp.present + "/" + size : "–"}</bdi></b></div>
+            <div class="tvu-mp"><span>נוכחים <b><bdi>${ps.mp.any ? ps.mp.present + "/" + size : "–"}</bdi></b></span><span class="tvu-rep ${ps.reported < ps.teams ? "miss" : ""}"><bdi>${ps.reported}/${ps.teams}</bdi> עדכנו</span></div>
             <div class="tvu-rows">
               ${M().map(m => `
                 <div class="tvu-row">
                   <span class="tvu-label">${esc(m.name)}</span>
-                  <span class="tvu-num" data-k="u-${esc(p.id)}-${esc(m.id)}"><bdi>${ps.per[m.id]}${size ? `<small>/${size}</small>` : ""}</bdi></span>
+                  <span class="tvu-num" data-k="u-${esc(p.id)}-${esc(m.id)}"><bdi>${ps.has[m.id] ? ps.per[m.id] + (size ? `<small>/${size}</small>` : "") : "–"}</bdi></span>
                   ${bar(ps.per[m.id], 0, size)}
                 </div>`).join("")}
             </div>
@@ -462,8 +489,10 @@
   /* דירוג: לכל נושא, היחידות לפי אחוז מוסמכים */
   function drawRank() {
     const pct = (n, d) => d ? Math.round((n / d) * 100) : null;
-    const rows = STATE.config.units.map(p => { const s = unitStats(p); return { p, s, size: s.mp.size }; });
-    const avg = r => { const v = M().map(m => pct(r.s.per[m.id], r.size)); return r.size ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+    const stale = CFG.STALE_MINUTES || 90;
+    const rows = STATE.config.units.map(p => { const s = unitStats(p); return { p, s, size: s.mp.size, stale: minsAgo(s.last) > stale }; });
+    const avg = r => { const v = M().filter(m => r.s.has[m.id]).map(m => pct(r.s.per[m.id], r.size)); return r.size && v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+    const flag = r => r.stale ? ` <span class="rk-stale">${r.s.last ? "ישן" : "לא עודכן"}</span>` : "";
     let ci = 0;
     const col = (title, list) => `
       <div class="rk-col" style="--i:${ci++}">
@@ -472,7 +501,7 @@
           ${list.map((x, i) => `
             <li class="${i === 0 && x.v != null ? "top" : ""}">
               <span class="rk-pos">${x.v == null ? "–" : i + 1}</span>
-              <span class="rk-name">${esc(x.name)}</span>
+              <span class="rk-name">${esc(x.name)}${x.flag || ""}</span>
               <span class="rk-v"><bdi>${x.v == null ? "–" : x.v + "%"}</bdi></span>
               ${bar(x.v || 0, 0, 100)}
               <span class="rk-sub">${x.sub}</span>
@@ -481,8 +510,8 @@
       </div>`;
     const sortL = l => l.sort((a, b) => (b.v ?? -1) - (a.v ?? -1));
     return `<section class="tv-panel tv-rank" style="--n:${M().length + 1}">
-      ${col("ממוצע כל הנושאים", sortL(rows.map(r => ({ name: r.p.name, v: avg(r), sub: r.size ? `<bdi>${r.size}</bdi> אנשים` : "לא עודכן" }))))}
-      ${M().map(m => col(m.name, sortL(rows.map(r => ({ name: r.p.name, v: pct(r.s.per[m.id], r.size), sub: `הוסמכו <bdi>${r.s.per[m.id]}${r.size ? "/" + r.size : ""}</bdi>` }))))).join("")}
+      ${col("ממוצע כל הנושאים", sortL(rows.map(r => ({ name: r.p.name, flag: flag(r), v: avg(r), sub: r.size ? `<bdi>${r.size}</bdi> אנשים · <bdi>${r.s.reported}/${r.s.teams}</bdi> עדכנו` : "לא עודכן" }))))}
+      ${M().map(m => col(m.name, sortL(rows.map(r => ({ name: r.p.name, flag: flag(r), v: r.s.has[m.id] ? pct(r.s.per[m.id], r.size) : null, sub: r.s.has[m.id] ? `הוסמכו <bdi>${r.s.per[m.id]}${r.size ? "/" + r.size : ""}</bdi>` : "לא עודכן" }))))).join("")}
     </section>`;
   }
 
@@ -549,8 +578,12 @@
     const t = p && p.teams[idx];
     if (!t) { location.hash = ""; return; }
     const opts = (from, to, cur) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map(n => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("");
-    const meta = v => v ? `<span class="metric-t">${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}</span>` : "";
+    const meta = v => v ? `${ago(v.t)}${v.by ? " · " + esc(v.by) : ""}` : "";
+    const local = {};          // ערכים שהוצגו מיד ועוד לא אושרו בשרת
+    let firstDraw = true;
     const draw = () => {
+      if (!firstDraw) document.body.classList.add("quiet");
+      firstDraw = false;
       const mp = mpOf(p.id, t);
       const size = mp ? +mp.size : 0;
       const present = mp ? Math.min(+mp.present, size) : 0;
@@ -573,7 +606,7 @@
             <div class="mp">
               <label><span>כמה ב${esc(lbl("teamLabel"))}</span><select id="mp-size"><option value="0" ${!mp ? "selected" : ""}>–</option>${opts(1, MAX_TEAM, size)}</select></label>
               <label><span>נוכחים</span><select id="mp-present">${opts(0, size || MAX_TEAM, present)}</select></label>
-              ${meta(mp)}
+              <span class="metric-t" id="mp-meta">${meta(mp)}</span>
             </div>
           </section>
 
@@ -583,10 +616,10 @@
             <div class="cert-list">
               ${M().map(m => {
                 const v = STATE.statuses[key(p.id, t, m.id)];
-                const n = certOf(p.id, t, m.id);
+                const n = local[m.id] != null ? local[m.id] : certOf(p.id, t, m.id);
                 return `
                 <div class="cert">
-                  <div class="cert-name"><span class="metric-name">${esc(m.name)}</span>${meta(v)}</div>
+                  <div class="cert-name"><span class="metric-name">${esc(m.name)}</span><span class="metric-t" data-meta="${m.id}">${meta(v)}</span></div>
                   <div class="cert-ctl">
                     <button type="button" class="step" data-m="${m.id}" data-d="-1" aria-label="פחות">−</button>
                     <select class="cert-sel" data-m="${m.id}">${opts(0, size || MAX_TEAM, Math.min(n, size || MAX_TEAM))}</select>
@@ -603,16 +636,18 @@
             <form id="inc-form">
               <div class="form-grid">
                 <label class="field"><span>סוג</span>
-                  <select name="category" required>${STATE.config.categories.map(c => `<option>${esc(c)}</option>`).join("")}<option value="__new">+ סוג חדש</option></select></label>
+                  <select name="category" required><option value="" selected disabled>לבחור סוג</option>${STATE.config.categories.map(c => `<option>${esc(c)}</option>`).join("")}<option value="__new">+ סוג חדש</option></select></label>
                 <label class="field"><span>חומרה</span>
-                  <select name="severity" required>${SEVERITIES.map(s => `<option value="${s.id}">${s.name}</option>`).join("")}</select></label>
-                <label class="field"><span>מתי</span>
-                  <input name="when" type="datetime-local"></label>
+                  <select name="severity" required><option value="" selected disabled>לבחור חומרה</option>${SEVERITIES.map(s => `<option value="${s.id}">${s.name}</option>`).join("")}</select></label>
               </div>
               <label class="field new-cat" hidden><span>סוג האירוע החדש</span><input name="newCategory" type="text" placeholder="למשל: עקיצה, החלקה"></label>
               <label class="field"><span>מה קרה</span><textarea name="desc" rows="3" required placeholder="תיאור קצר: מה, איפה, מי היה מעורב"></textarea></label>
-              <label class="field"><span>מה נעשה</span><textarea name="actions" rows="2" placeholder="טיפול מיידי, פינוי, דיווח לגורמים"></textarea></label>
-              <label class="field"><span>לקח</span><textarea name="lesson" rows="2" placeholder="מה משנים כדי שזה לא יחזור"></textarea></label>
+              <details class="more">
+                <summary>פרטים נוספים (לא חובה)</summary>
+                <label class="field"><span>מתי, אם לא עכשיו</span><input name="when" type="datetime-local"></label>
+                <label class="field"><span>מה נעשה</span><textarea name="actions" rows="2" placeholder="טיפול מיידי, פינוי, דיווח לגורמים"></textarea></label>
+                <label class="field"><span>לקח</span><textarea name="lesson" rows="2" placeholder="מה משנים כדי שזה לא יחזור"></textarea></label>
+              </details>
               <button class="btn btn-primary" type="submit">לשלוח דיווח</button>
             </form>
           </section>
@@ -632,12 +667,17 @@
       $("#by").addEventListener("change", e => setLocal("statusboard_name", e.target.value.trim()));
 
       const sizeSel = $("#mp-size"), presSel = $("#mp-present");
+      const mpMeta = $("#mp-meta");
       const saveMp = async () => {
         const by = needBy(); if (!by) return;
         const sz = +sizeSel.value;
         if (!sz) { toast("לבחור כמה ב" + lbl("teamLabel"), true); return; }
-        const ok = await mutate("setManpower", { unitId: p.id, team: t, size: sz, present: Math.min(+presSel.value, sz), by });
-        if (ok) { toast("נשמר"); draw(); }
+        const sizeChanged = sz !== size;
+        mpMeta.textContent = "שומר…"; mpMeta.className = "metric-t saving";
+        const ok = await send("setManpower", { unitId: p.id, team: t, size: sz, present: Math.min(+presSel.value, sz), by });
+        if (!ok) { mpMeta.textContent = "לא נשמר. לנסות שוב"; mpMeta.className = "metric-t failed"; return; }
+        if (sizeChanged) { draw(); toast("נשמר"); return; }   // משנה את טווח הבחירה, אז מציירים מחדש
+        mpMeta.textContent = "נשמר · עכשיו"; mpMeta.className = "metric-t saved";
       };
       sizeSel.addEventListener("change", () => {
         const sz = +sizeSel.value;
@@ -646,15 +686,27 @@
       });
       presSel.addEventListener("change", saveMp);
 
-      const saveCert = async (mid, n) => {
+      // עדכון מיידי במסך, שליחה אחרי שהלחיצות נרגעות (400ms), וניסיון חוזר כשאין קליטה
+      const timers = {};
+      const cur = mid => local[mid] != null ? local[mid] : certOf(p.id, t, mid);
+      const setCert = (mid, n) => {
         const by = needBy(); if (!by) return;
         const max = size || MAX_TEAM;
         n = Math.max(0, Math.min(max, n));
-        const ok = await mutate("setStatus", { unitId: p.id, team: t, metric: mid, s: n, by });
-        if (ok) { toast("נשמר"); draw(); }
+        local[mid] = n;
+        $(`.cert-sel[data-m="${mid}"]`).value = String(n);
+        const mm = $(`[data-meta="${mid}"]`);
+        mm.textContent = "שומר…"; mm.className = "metric-t saving";
+        clearTimeout(timers[mid]);
+        timers[mid] = setTimeout(async () => {
+          const sent = local[mid];
+          const ok = await send("setStatus", { unitId: p.id, team: t, metric: mid, s: sent, by });
+          if (!ok) { mm.textContent = "לא נשמר. לנסות שוב"; mm.className = "metric-t failed"; return; }
+          if (local[mid] === sent) { delete local[mid]; mm.textContent = "נשמר · עכשיו"; mm.className = "metric-t saved"; }
+        }, 400);
       };
-      $$(".cert-sel").forEach(sel => sel.addEventListener("change", () => saveCert(sel.dataset.m, +sel.value)));
-      $$(".step").forEach(b => b.addEventListener("click", () => saveCert(b.dataset.m, certOf(p.id, t, b.dataset.m) + +b.dataset.d)));
+      $$(".cert-sel").forEach(sel => sel.addEventListener("change", () => setCert(sel.dataset.m, +sel.value)));
+      $$(".step").forEach(b => b.addEventListener("click", () => setCert(b.dataset.m, cur(b.dataset.m) + +b.dataset.d)));
 
       const catSel = $("#inc-form [name=category]"), newCat = $("#inc-form .new-cat");
       catSel.addEventListener("change", () => { newCat.hidden = catSel.value !== "__new"; if (!newCat.hidden) $("input", newCat).focus(); });
@@ -664,12 +716,13 @@
         const f = new FormData(e.target);
         const when = f.get("when");
         let category = f.get("category");
+        if (!category) { toast("לבחור סוג אירוע", true); return; }
+        if (!f.get("severity")) { toast("לבחור חומרה", true); return; }
         if (category === "__new") {
           category = (f.get("newCategory") || "").trim();
           if (!category) { toast("לכתוב את סוג האירוע", true); return; }
           if (!STATE.config.categories.includes(category)) {
-            const cfg = Object.assign({}, STATE.config, { categories: STATE.config.categories.concat(category) });
-            if (!(await mutate("setConfig", { config: cfg }))) return;
+            if (!(await mutate("addCategory", { category }))) return;
           }
         }
         const incident = {
@@ -723,7 +776,7 @@
       $("#app").innerHTML = `
         <main class="wrap">
           <header class="page-head">
-            <a class="back" href="#/">חזרה</a>
+            <a class="back" href="#/hq">חזרה</a>
             <h1>יומן תקריות בטיחות</h1>
             <p class="muted">${STATE.incidents.length} תקריות בסך הכול</p>
           </header>
@@ -771,7 +824,7 @@
     $("#app").innerHTML = `
       <main class="wrap">
         <header class="page-head">
-          <a class="back" href="#/">חזרה</a>
+          <a class="back" href="#/hq">חזרה</a>
           <h1>הגדרות</h1>
         </header>
         <section class="card">
@@ -796,6 +849,12 @@
           <p class="muted">אם הוגדר קוד בשרת, מזינים אותו פעם אחת בכל מכשיר.</p>
           <label class="field"><span>קוד</span><input id="s-code" type="password" value="${esc(getEditCode())}" autocomplete="off"></label>
           <button class="btn" id="s-code-save">לשמור במכשיר הזה</button>
+        </section>
+        <section class="card">
+          <h2>קוד הנהלה</h2>
+          <p class="muted">אם הוגדר בשרת קוד הנהלה, צריך אותו כדי לשמור את ההגדרות במסך הזה. מפק״צים לא צריכים אותו.</p>
+          <label class="field"><span>קוד הנהלה</span><input id="s-admin" type="password" value="${esc(getAdminCode())}" autocomplete="off"></label>
+          <button class="btn" id="s-admin-save">לשמור במכשיר הזה</button>
         </section>
         <section class="card">
           <h2>חיבור</h2>
@@ -830,6 +889,7 @@
       const ok = await mutate("setConfig", { config });
       if (ok) toast("נשמר");
     };
+    $("#s-admin-save").onclick = () => { setLocal("statusboard_admin", $("#s-admin").value); toast("נשמר במכשיר"); };
     $("#s-code-save").onclick = () => { setLocal("statusboard_code", $("#s-code").value); toast("נשמר במכשיר"); };
     const r = $("#s-reset");
     if (r) r.onclick = () => { if (confirm("למחוק את כל נתוני ההדגמה בדפדפן הזה?")) { localStorage.removeItem(LS_KEY); route(); toast("אופס"); } };
