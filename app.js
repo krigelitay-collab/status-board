@@ -196,9 +196,10 @@
   let timers = [];
   function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
+  let QUIET = false;
   async function route() {
     clearTimers();
-    document.body.className = "";
+    document.body.className = QUIET ? "quiet" : "";
     const h = location.hash.replace(/^#\/?/, "");
     const [page, arg, arg2] = h.split("/");
     try {
@@ -232,7 +233,9 @@
     timers.push(setInterval(async () => {
       if (document.hidden || busyTyping() || location.hash !== h) return;
       const y = window.scrollY;
+      QUIET = true;
       await route();
+      QUIET = false;
       window.scrollTo(0, y);
     }, REFRESH_MS));
   }
@@ -303,6 +306,7 @@
   function tvGo(i) {
     tvView = (i + TV_VIEWS.length) % TV_VIEWS.length;
     tvViewAt = Date.now();
+    const r = $("#tv"); if (r) r.classList.remove("first");
     drawTV();
   }
   function tvKeys(e) {
@@ -321,12 +325,13 @@
     document.body.className = "tv";
     $("#app").innerHTML = `<div class="tv-root" id="tv"></div>`;
     tvViewAt = Date.now();
+    $("#tv").classList.add("first");
     drawTV();
     restartRotation();
     $("#tv").addEventListener("click", e => { const b = e.target.closest("[data-view]"); if (b) { tvGo(+b.dataset.view); restartRotation(); } });
     timers.push(setInterval(() => { const el = $("#tv-clock"); if (el) el.textContent = hhmm(new Date()); }, 1000 * 10));
     timers.push(setInterval(async () => {
-      try { await refresh(); drawTV(); } catch (e) { const el = $("#tv-sync"); if (el) el.classList.add("bad"); }
+      try { await refresh(); drawTV(true); } catch (e) { const el = $("#tv-sync"); if (el) el.classList.add("bad"); }
     }, REFRESH_MS));
   }
 
@@ -336,9 +341,37 @@
     return `<span class="bar"><span class="bar-done" style="inline-size:${pd}%"></span><span class="bar-doing" style="inline-size:${pg}%"></span></span>`;
   }
 
-  function drawTV() {
+  /* ספירה מ-0 למספר בכניסה למסך, והבהוב קצר למספר שהשתנה ברענון */
+  const ease = t => 1 - Math.pow(1 - t, 3);
+  function countUp(root) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const first = root.classList.contains("first");
+    root.querySelectorAll(".kpi-num bdi, .tvu-num bdi, .rk-v bdi, .sf-kpis b").forEach(el => {
+      if (!first && el.closest(".tv-head")) return;
+      const node = [...el.childNodes].find(n => n.nodeType === 3 && /\d/.test(n.textContent));
+      if (!node) return;
+      const m = node.textContent.match(/^(\D*)(\d+)(.*)$/);
+      if (!m) return;
+      const to = +m[2], t0 = performance.now() + 200, dur = 900;
+      const tick = now => {
+        const p = Math.min(1, Math.max(0, (now - t0) / dur));
+        node.textContent = m[1] + Math.round(to * ease(p)) + m[3];
+        if (p < 1) requestAnimationFrame(tick);
+      };
+      node.textContent = m[1] + "0" + m[3];
+      requestAnimationFrame(tick);
+    });
+  }
+  function snapshot(root) { const o = {}; root.querySelectorAll("[data-k]").forEach(el => { o[el.dataset.k] = el.textContent; }); return o; }
+  function flashChanged(root, before) {
+    root.querySelectorAll("[data-k]").forEach(el => { if (before[el.dataset.k] != null && before[el.dataset.k] !== el.textContent) el.classList.add("bump"); });
+  }
+
+  function drawTV(quiet) {
     const root = $("#tv");
     if (!root) return;
+    const before = quiet ? snapshot(root) : null;
+    root.classList.toggle("quiet", !!quiet);
     const c = STATE.config;
     const now = new Date();
     const tot = totalStats();
@@ -354,15 +387,15 @@
     const pct = (n, d) => d ? Math.round((n / d) * 100) : 0;
 
     root.innerHTML = `
-      ${severeOpen.length ? `<div class="tv-alert">אירוע בטיחות חמור פתוח: ${severeOpen.map(i => esc(unitName(i.unitId)) + (i.team ? " · " + esc(i.team) : "") + " · " + esc(i.category)).join(" | ")}</div>` : ""}
+      ${severeOpen.length ? `<div class="tv-alert">אירוע בטיחות חמור פתוח: ${severeOpen.map(i => esc(unitName(i.unitId)) + " · " + esc(i.category)).join(" | ")}</div>` : ""}
       <header class="tv-head">
         <div class="tv-title">
           ${c.org ? `<span class="tv-bat">${esc(c.org)}</span>` : ""}
           <span class="tv-name">${esc(lbl("title"))}</span>
         </div>
         <div class="tv-metrics" style="--n:${M().length + 1}">
-          <div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num"><bdi>${mpAll.any ? mpAll.present : "–"}</bdi></span><span class="kpi-sub">${mpAll.any ? `מתוך <bdi>${mpAll.size}</bdi>` : "לא עודכן"}</span>${bar(mpAll.present, 0, mpAll.size)}</div>
-          ${M().map(m => `<div class="tv-kpi"><span class="kpi-label" title="${esc(m.name)}">${esc(m.short || m.name)}</span><span class="kpi-num"><bdi>${mpAll.size ? pct(tot[m.id], mpAll.size) + "%" : tot[m.id]}</bdi></span><span class="kpi-sub">הוסמכו <bdi>${tot[m.id]}${mpAll.size ? "/" + mpAll.size : ""}</bdi></span>${bar(tot[m.id], 0, mpAll.size)}</div>`).join("")}
+          <div class="tv-kpi kpi-mp"><span class="kpi-label">נוכחים</span><span class="kpi-num" data-k="k-mp"><bdi>${mpAll.any ? mpAll.present : "–"}</bdi></span><span class="kpi-sub">${mpAll.any ? `מתוך <bdi>${mpAll.size}</bdi>` : "לא עודכן"}</span>${bar(mpAll.present, 0, mpAll.size)}</div>
+          ${M().map((m, mi) => `<div class="tv-kpi" style="--i:${mi + 1}"><span class="kpi-label" title="${esc(m.name)}">${esc(m.short || m.name)}</span><span class="kpi-num" data-k="k-${esc(m.id)}"><bdi>${mpAll.size ? pct(tot[m.id], mpAll.size) + "%" : tot[m.id]}</bdi></span><span class="kpi-sub">הוסמכו <bdi>${tot[m.id]}${mpAll.size ? "/" + mpAll.size : ""}</bdi></span>${bar(tot[m.id], 0, mpAll.size)}</div>`).join("")}
         </div>
         <div class="tv-time">
           <span id="tv-clock" class="tv-clock">${hhmm(now)}</span>
@@ -376,13 +409,13 @@
       ${TV_VIEWS[tvView].id === "rank" ? drawRank() : TV_VIEWS[tvView].id === "safety" ? drawSafety(inc, open) : `
 
       <section class="tv-units" style="--cols:${c.units.length}">
-        ${c.units.map(p => {
+        ${c.units.map((p, pi) => {
           const ps = unitStats(p);
           const isStale = minsAgo(ps.last) > stale;
           const pOpen = open.filter(i => i.unitId === p.id).length;
           const size = ps.mp.size;
           return `
-          <article class="tv-unit">
+          <article class="tv-unit" style="--i:${pi}">
             <header class="tvu-head">
               <h2>${esc(p.name)}</h2>
               <span class="tvu-upd ${isStale ? "stale" : ""}">${ago(ps.last)}</span>
@@ -392,7 +425,7 @@
               ${M().map(m => `
                 <div class="tvu-row">
                   <span class="tvu-label">${esc(m.name)}</span>
-                  <span class="tvu-num"><bdi>${ps.per[m.id]}${size ? `<small>/${size}</small>` : ""}</bdi></span>
+                  <span class="tvu-num" data-k="u-${esc(p.id)}-${esc(m.id)}"><bdi>${ps.per[m.id]}${size ? `<small>/${size}</small>` : ""}</bdi></span>
                   ${bar(ps.per[m.id], 0, size)}
                 </div>`).join("")}
             </div>
@@ -417,12 +450,13 @@
           ${inc.slice(0, 3).map(i => `
             <li class="${i.status === "closed" ? "closed" : ""}">
               <span class="dot sev-${esc(i.severity)}"></span>
-              <span class="saf-where">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""}</span>
+              <span class="saf-where">${esc(unitName(i.unitId))}</span>
               <span class="saf-what">${esc(i.category)}${i.desc ? ": " + esc(i.desc) : ""}</span>
               <span class="saf-t">${fmtT(i.t)}${i.status === "closed" ? " · נסגר" : ""}</span>
             </li>`).join("") || `<li class="empty">לא דווחו תקריות</li>`}
         </ol>
       </aside>`}`;
+    if (quiet) flashChanged(root, before); else countUp(root);
   }
 
   /* דירוג: לכל נושא, היחידות לפי אחוז מוסמכים */
@@ -430,8 +464,9 @@
     const pct = (n, d) => d ? Math.round((n / d) * 100) : null;
     const rows = STATE.config.units.map(p => { const s = unitStats(p); return { p, s, size: s.mp.size }; });
     const avg = r => { const v = M().map(m => pct(r.s.per[m.id], r.size)); return r.size ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+    let ci = 0;
     const col = (title, list) => `
-      <div class="rk-col">
+      <div class="rk-col" style="--i:${ci++}">
         <h2>${esc(title)}</h2>
         <ol class="rk-list">
           ${list.map((x, i) => `
@@ -463,7 +498,7 @@
     const maxU = Math.max(1, ...units.map(u => u.n));
     const sevN = id => week.filter(i => i.severity === id).length;
     return `<section class="tv-panel tv-saf">
-      <div class="sf-kpis">
+      <div class="sf-kpis" style="--i:0">
         <div><b>${week.length}</b><span>תקריות ב-7 הימים האחרונים</span></div>
         <div><b class="${open.length ? "warn" : ""}">${open.length}</b><span>פתוחות עכשיו</span></div>
         ${SEVERITIES.map(s => `<div class="sev-${s.id}"><b>${sevN(s.id)}</b><span>${s.name}</span></div>`).join("")}
@@ -482,7 +517,7 @@
           ${week.slice(0, 5).map(i => `
             <li class="${i.status === "closed" ? "closed" : ""}">
               <span class="dot sev-${esc(i.severity)}"></span>
-              <span class="saf-where">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""}</span>
+              <span class="saf-where">${esc(unitName(i.unitId))}</span>
               <span class="saf-what">${esc(i.category)}${i.desc ? ": " + esc(i.desc) : ""}</span>
               <span class="saf-t">${fmtT(i.t)}${i.status === "closed" ? " · נסגר" : ""}</span>
             </li>`).join("") || `<li class="empty">לא דווחו תקריות</li>`}
@@ -650,14 +685,14 @@
     draw();
   }
 
-  function incidentList(list, withActions) {
+  function incidentList(list, withActions, showTeam = true) {
     if (!list.length) return `<p class="muted">אין תקריות.</p>`;
     return `<ul class="inc-list">${list.map(i => `
       <li class="inc ${i.status === "closed" ? "closed" : ""}">
         <div class="inc-top">
           <span class="sev-tag sev-${esc(i.severity)}">${sevOf(i.severity).name}</span>
           <b>${esc(i.category)}</b>
-          <span class="muted">${esc(unitName(i.unitId))}${i.team ? " · " + esc(i.team) : ""} · ${fmtT(i.t)}</span>
+          <span class="muted">${esc(unitName(i.unitId))}${showTeam && i.team ? " · " + esc(i.team) : ""} · ${fmtT(i.t)}</span>
           <span class="inc-status">${i.status === "closed" ? "נסגר" : "פתוח"}</span>
         </div>
         ${i.desc ? `<p>${esc(i.desc)}</p>` : ""}
@@ -709,7 +744,7 @@
             <select id="f-status"><option value="">פתוחות וסגורות</option><option value="open" ${filter.status === "open" ? "selected" : ""}>פתוחות</option><option value="closed" ${filter.status === "closed" ? "selected" : ""}>סגורות</option></select>
             <button class="btn" id="csv">ייצוא ל-Excel</button>
           </div>
-          ${incidentList(list, true)}
+          ${incidentList(list, true, false)}
         </main>`;
       $("#f-unit").onchange = e => { filter.unit = e.target.value; draw(); };
       $("#f-sev").onchange = e => { filter.sev = e.target.value; draw(); };
